@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>高德地图地理编码（地址转坐标）</title>
+    <style>
+      :root {
+        --bg: #0b1220;
+        --panel: rgba(255, 255, 255, 0.9);
+        --border: rgba(15, 23, 42, 0.12);
+        --text: #0f172a;
+        --muted: rgba(15, 23, 42, 0.68);
+        --primary: #2563eb;
+        --danger: #dc2626;
+      }
+
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "PingFang SC", "Microsoft YaHei",
+          "Noto Sans CJK SC", sans-serif;
+        color: var(--text);
+        background: var(--bg);
+      }
+
+      #map {
+        position: fixed;
+        inset: 0;
+      }
+
+      .panel {
+        position: fixed;
+        top: 14px;
+        left: 14px;
+        z-index: 10;
+        width: min(520px, calc(100vw - 28px));
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px;
+        backdrop-filter: blur(8px);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+      }
+
+      .row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+
+      input {
+        flex: 1;
+        font-size: 14px;
+        padding: 10px 10px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        outline: none;
+      }
+      input:focus {
+        border-color: rgba(37, 99, 235, 0.35);
+        box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
+      }
+
+      button {
+        font-size: 14px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: white;
+        cursor: pointer;
+      }
+      button.primary {
+        border-color: rgba(37, 99, 235, 0.25);
+        background: rgba(37, 99, 235, 0.1);
+        color: #0b2a8a;
+      }
+
+      .meta {
+        margin-top: 10px;
+        font-size: 12px;
+        line-height: 1.4;
+        color: var(--muted);
+        display: grid;
+        gap: 6px;
+      }
+
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      }
+
+      .error {
+        color: var(--danger);
+      }
+
+      @media (max-width: 420px) {
+        .row {
+          flex-wrap: wrap;
+        }
+        button {
+          flex: 1;
+        }
+      }
+    </style>
+
+    <!--
+      使用前请替换下面两个值（均在高德开放平台控制台获取）：
+      - key：JS API Key
+      - securityJsCode：安全密钥（Security JS Code）
+
+      说明：
+      - 高德 JS API 需要在加载脚本之前设置 window._AMapSecurityConfig
+      - 建议用本地 HTTP 服务打开页面（不要用 file:// 直接打开），避免域名白名单不匹配
+    -->
+    <script>
+      window._AMapSecurityConfig = { securityJsCode: "66ebccae3c4022951b1acab8da3dc8f7" };
+    </script>
+    <script src="https://webapi.amap.com/maps?v=2.0&key=7d623b7227002d591f5b9863051e1c02&plugin=AMap.Geocoder"></script>
+  </head>
+  <body>
+    <div id="map" aria-label="地图"></div>
+
+    <div class="panel">
+      <div class="row">
+        <input id="address" type="text" placeholder="输入地名 / 地址，例如：上海市浦东新区陆家嘴" autocomplete="off" />
+        <button class="primary" id="btnSearch" type="button">查询</button>
+        <button id="btnClear" type="button">清除</button>
+      </div>
+
+      <div class="meta" id="meta">
+        <div>状态：<span id="status">待输入</span></div>
+        <div>坐标（lng, lat）：<span class="mono" id="lnglat">-</span></div>
+        <div>匹配地址：<span id="matched">-</span></div>
+      </div>
+    </div>
+
+    <script>
+      function setStatus(text, { error = false } = {}) {
+        const el = document.getElementById("status");
+        el.textContent = text;
+        el.className = error ? "error" : "";
+      }
+
+      function setResult({ lng, lat, matchedAddress }) {
+        document.getElementById("lnglat").textContent = `${lng.toFixed(6)}, ${lat.toFixed(6)}`;
+        document.getElementById("matched").textContent = matchedAddress || "-";
+      }
+
+      function clearResult() {
+        setStatus("待输入");
+        document.getElementById("lnglat").textContent = "-";
+        document.getElementById("matched").textContent = "-";
+      }
+
+      const map = new AMap.Map("map", {
+        zoom: 11,
+        center: [116.397428, 39.90923], // 默认：北京
+        viewMode: "2D",
+      });
+
+      const marker = new AMap.Marker({
+        map,
+        anchor: "bottom-center",
+        offset: new AMap.Pixel(0, -6),
+      });
+      marker.hide();
+
+      const geocoder = new AMap.Geocoder({
+        city: "全国",
+      });
+
+      async function geocode(address) {
+        return await new Promise((resolve, reject) => {
+          geocoder.getLocation(address, (status, result) => {
+            if (status === "complete" && result && Array.isArray(result.geocodes) && result.geocodes.length > 0) {
+              resolve(result.geocodes[0]);
+              return;
+            }
+            reject({ status, result });
+          });
+        });
+      }
+
+      async function onSearch() {
+        const addressInput = document.getElementById("address");
+        const address = (addressInput.value || "").trim();
+        if (!address) {
+          setStatus("请输入地址后再查询", { error: true });
+          return;
+        }
+
+        setStatus("查询中…");
+        try {
+          const geo = await geocode(address);
+          const lng = geo.location.lng;
+          const lat = geo.location.lat;
+
+          setResult({
+            lng,
+            lat,
+            matchedAddress: geo.formattedAddress || geo.format || geo.address || address,
+          });
+          setStatus("完成");
+
+          marker.setPosition([lng, lat]);
+          marker.show();
+          map.setZoomAndCenter(16, [lng, lat], true);
+        } catch (e) {
+          marker.hide();
+          setStatus("未找到结果（请尝试更完整的地址）", { error: true });
+          setResult({ lng: 0, lat: 0, matchedAddress: "-" });
+          document.getElementById("lnglat").textContent = "-";
+        }
+      }
+
+      function onClear() {
+        document.getElementById("address").value = "";
+        marker.hide();
+        clearResult();
+      }
+
+      document.getElementById("btnSearch").addEventListener("click", onSearch);
+      document.getElementById("btnClear").addEventListener("click", onClear);
+      document.getElementById("address").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") onSearch();
+      });
+    </script>
+  </body>
+</html>
+
